@@ -12,6 +12,14 @@ namespace {
 	std::size_t allocation_count{ };
 	int failure_count{ };
 
+	template < typename result_t, typename fallback_t >
+	concept supports_value_or = requires(
+		const result_t& value,
+		fallback_t&& fallback
+	) {
+		value.value_or( static_cast< fallback_t&& >( fallback ) );
+	};
+
 	void check( bool condition ) noexcept {
 		if ( !condition )
 			++failure_count;
@@ -20,6 +28,10 @@ namespace {
 	enum class message_kind : std::uint8_t {
 		ping = 1,
 		data = 2
+	};
+
+	struct throwing_fallback {
+		operator int() const noexcept( false );
 	};
 
 	struct fixed_message {
@@ -156,6 +168,28 @@ namespace {
 	static_assert( compact_metrics_packet::minimum_size == 5 );
 	static_assert( entity_position_packet::fixed_size == 5 );
 	static_assert( compile_time_round_trip() );
+	static_assert( supports_value_or< bitwire::result< int >, short > );
+	static_assert(
+		!supports_value_or< bitwire::result< int >, throwing_fallback >
+	);
+
+	void test_result_state_changes() {
+		bitwire::result< int > value{ 42 };
+		bitwire::result< int > failure{
+			bitwire::error{ bitwire::error_code::invalid_value, 7 }
+		};
+
+		failure = value;
+		check( failure && failure.value() == 42 );
+
+		value = bitwire::result< int >{
+			bitwire::error{ bitwire::error_code::trailing_data, 9 }
+		};
+		check( !value );
+		check( value.error_value().code() == bitwire::error_code::trailing_data );
+		check( value.error_value().offset() == 9 );
+		check( value.value_or( 11 ) == 11 );
+	}
 
 	void test_fixed_packet() {
 		fixed_message source{
@@ -401,6 +435,7 @@ void operator delete[]( void* memory, std::size_t ) noexcept {
 }
 
 int main() {
+	test_result_state_changes();
 	test_fixed_packet();
 	test_bounds_and_validation();
 	test_variable_packet();

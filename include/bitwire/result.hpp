@@ -10,15 +10,22 @@ namespace bitwire {
 	template < typename type_t >
 	class [[nodiscard]] result final {
 		static_assert( !std::is_reference_v< type_t >, "result cannot contain a reference" );
+		static_assert(
+			std::is_nothrow_move_constructible_v< type_t >,
+			"result values must be nothrow move constructible"
+		);
+		static_assert(
+			std::is_nothrow_destructible_v< type_t >,
+			"result values must be nothrow destructible"
+		);
 
 	public:
-		constexpr result( const type_t& value )
-			noexcept( std::is_nothrow_copy_constructible_v< type_t > )
+		constexpr result( const type_t& value ) noexcept
+			requires std::is_nothrow_copy_constructible_v< type_t >
 			: m_storage( value ), m_has_value( true ) {
 		}
 
-		constexpr result( type_t&& value )
-			noexcept( std::is_nothrow_move_constructible_v< type_t > )
+		constexpr result( type_t&& value ) noexcept
 			: m_storage( std::move( value ) ), m_has_value( true ) {
 		}
 
@@ -26,9 +33,8 @@ namespace bitwire {
 			: m_storage( value ), m_has_value( false ) {
 		}
 
-		constexpr result( const result& other )
-			noexcept( std::is_nothrow_copy_constructible_v< type_t > )
-			requires std::is_copy_constructible_v< type_t >
+		constexpr result( const result& other ) noexcept
+			requires std::is_nothrow_copy_constructible_v< type_t >
 			: m_has_value( other.m_has_value ) {
 			if ( m_has_value )
 				std::construct_at( &m_storage.m_value, other.m_storage.m_value );
@@ -36,9 +42,7 @@ namespace bitwire {
 				std::construct_at( &m_storage.m_error, other.m_storage.m_error );
 		}
 
-		constexpr result( result&& other )
-			noexcept( std::is_nothrow_move_constructible_v< type_t > )
-			requires std::is_move_constructible_v< type_t >
+		constexpr result( result&& other ) noexcept
 			: m_has_value( other.m_has_value ) {
 			if ( m_has_value )
 				std::construct_at( &m_storage.m_value, std::move( other.m_storage.m_value ) );
@@ -46,14 +50,10 @@ namespace bitwire {
 				std::construct_at( &m_storage.m_error, other.m_storage.m_error );
 		}
 
-		constexpr result& operator=( const result& other )
-			noexcept(
+		constexpr result& operator=( const result& other ) noexcept
+			requires(
 				std::is_nothrow_copy_constructible_v< type_t >
 				&& std::is_nothrow_copy_assignable_v< type_t >
-			)
-			requires(
-				std::is_copy_constructible_v< type_t >
-				&& std::is_copy_assignable_v< type_t >
 			) {
 			if ( this == &other )
 				return *this;
@@ -62,28 +62,21 @@ namespace bitwire {
 				m_storage.m_value = other.m_storage.m_value;
 			} else if ( !m_has_value && !other.m_has_value ) {
 				m_storage.m_error = other.m_storage.m_error;
+			} else if ( m_has_value ) {
+				std::destroy_at( &m_storage.m_value );
+				std::construct_at( &m_storage.m_error, other.m_storage.m_error );
+				m_has_value = false;
 			} else {
-				destroy();
-				m_has_value = other.m_has_value;
-
-				if ( m_has_value )
-					std::construct_at( &m_storage.m_value, other.m_storage.m_value );
-				else
-					std::construct_at( &m_storage.m_error, other.m_storage.m_error );
+				std::destroy_at( &m_storage.m_error );
+				std::construct_at( &m_storage.m_value, other.m_storage.m_value );
+				m_has_value = true;
 			}
 
 			return *this;
 		}
 
-		constexpr result& operator=( result&& other )
-			noexcept(
-				std::is_nothrow_move_constructible_v< type_t >
-				&& std::is_nothrow_move_assignable_v< type_t >
-			)
-			requires(
-				std::is_move_constructible_v< type_t >
-				&& std::is_move_assignable_v< type_t >
-			) {
+		constexpr result& operator=( result&& other ) noexcept
+			requires std::is_nothrow_move_assignable_v< type_t > {
 			if ( this == &other )
 				return *this;
 
@@ -91,14 +84,14 @@ namespace bitwire {
 				m_storage.m_value = std::move( other.m_storage.m_value );
 			} else if ( !m_has_value && !other.m_has_value ) {
 				m_storage.m_error = other.m_storage.m_error;
+			} else if ( m_has_value ) {
+				std::destroy_at( &m_storage.m_value );
+				std::construct_at( &m_storage.m_error, other.m_storage.m_error );
+				m_has_value = false;
 			} else {
-				destroy();
-				m_has_value = other.m_has_value;
-
-				if ( m_has_value )
-					std::construct_at( &m_storage.m_value, std::move( other.m_storage.m_value ) );
-				else
-					std::construct_at( &m_storage.m_error, other.m_storage.m_error );
+				std::destroy_at( &m_storage.m_error );
+				std::construct_at( &m_storage.m_value, std::move( other.m_storage.m_value ) );
+				m_has_value = true;
 			}
 
 			return *this;
@@ -133,12 +126,15 @@ namespace bitwire {
 		}
 
 		template < typename fallback_t >
-		[[nodiscard]] constexpr type_t value_or( fallback_t&& fallback ) const&
-			noexcept( std::is_nothrow_copy_constructible_v< type_t > ) {
+		[[nodiscard]] constexpr type_t value_or( fallback_t&& fallback ) const& noexcept
+			requires(
+				std::is_nothrow_copy_constructible_v< type_t >
+				&& std::is_nothrow_constructible_v< type_t, fallback_t&& >
+			) {
 			if ( m_has_value )
 				return m_storage.m_value;
 
-			return static_cast< type_t >( std::forward< fallback_t >( fallback ) );
+			return type_t( std::forward< fallback_t >( fallback ) );
 		}
 
 	private:
@@ -205,4 +201,3 @@ namespace bitwire {
 
 	using status = result< void >;
 }
-
