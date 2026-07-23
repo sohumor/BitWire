@@ -2,11 +2,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <new>
 #include <span>
 #include <string_view>
 
 #include <bitwire/bitwire.hpp>
+
+#if defined( _MSC_VER )
+#include <malloc.h>
+#endif
 
 namespace {
 	std::size_t allocation_count{ };
@@ -23,6 +28,44 @@ namespace {
 	void check( bool condition ) noexcept {
 		if ( !condition )
 			++failure_count;
+	}
+
+	void* allocate_memory( std::size_t size ) noexcept {
+		++allocation_count;
+		return std::malloc( size == 0 ? 1 : size );
+	}
+
+	void* allocate_aligned_memory(
+		std::size_t size,
+		std::size_t alignment
+	) noexcept {
+		++allocation_count;
+
+#if defined( _MSC_VER )
+		return _aligned_malloc( size == 0 ? alignment : size, alignment );
+#else
+		auto adjusted_size = size == 0 ? alignment : size;
+		auto remainder = adjusted_size % alignment;
+
+		if ( remainder != 0 ) {
+			auto padding = alignment - remainder;
+
+			if ( adjusted_size > std::numeric_limits< std::size_t >::max() - padding )
+				return nullptr;
+
+			adjusted_size += padding;
+		}
+
+		return std::aligned_alloc( alignment, adjusted_size );
+#endif
+	}
+
+	void free_aligned_memory( void* memory ) noexcept {
+#if defined( _MSC_VER )
+		_aligned_free( memory );
+#else
+		std::free( memory );
+#endif
 	}
 
 	enum class message_kind : std::uint8_t {
@@ -216,6 +259,24 @@ namespace {
 		check( value.error_value().code() == bitwire::error_code::trailing_data );
 		check( value.error_value().offset() == 9 );
 		check( value.value_or( 11 ) == 11 );
+	}
+
+	void test_allocation_instrumentation() {
+		auto before = allocation_count;
+		auto ordinary = ::operator new( 8, std::nothrow );
+		check( ordinary != nullptr );
+		check( allocation_count == before + 1 );
+		::operator delete( ordinary );
+
+		before = allocation_count;
+		auto aligned = ::operator new(
+			32,
+			std::align_val_t{ 32 },
+			std::nothrow
+		);
+		check( aligned != nullptr );
+		check( allocation_count == before + 1 );
+		::operator delete( aligned, std::align_val_t{ 32 } );
 	}
 
 	void test_fixed_packet() {
@@ -475,23 +536,75 @@ namespace {
 }
 
 void* operator new( std::size_t size ) {
-	++allocation_count;
-	auto memory = std::malloc( size );
+	auto memory = allocate_memory( size );
 
 	if ( !memory )
-		std::abort();
+		throw std::bad_alloc{ };
 
 	return memory;
 }
 
 void* operator new[]( std::size_t size ) {
-	++allocation_count;
-	auto memory = std::malloc( size );
+	auto memory = allocate_memory( size );
 
 	if ( !memory )
-		std::abort();
+		throw std::bad_alloc{ };
 
 	return memory;
+}
+
+void* operator new( std::size_t size, const std::nothrow_t& ) noexcept {
+	return allocate_memory( size );
+}
+
+void* operator new[]( std::size_t size, const std::nothrow_t& ) noexcept {
+	return allocate_memory( size );
+}
+
+void* operator new( std::size_t size, std::align_val_t alignment ) {
+	auto memory = allocate_aligned_memory(
+		size,
+		static_cast< std::size_t >( alignment )
+	);
+
+	if ( !memory )
+		throw std::bad_alloc{ };
+
+	return memory;
+}
+
+void* operator new[]( std::size_t size, std::align_val_t alignment ) {
+	auto memory = allocate_aligned_memory(
+		size,
+		static_cast< std::size_t >( alignment )
+	);
+
+	if ( !memory )
+		throw std::bad_alloc{ };
+
+	return memory;
+}
+
+void* operator new(
+	std::size_t size,
+	std::align_val_t alignment,
+	const std::nothrow_t&
+) noexcept {
+	return allocate_aligned_memory(
+		size,
+		static_cast< std::size_t >( alignment )
+	);
+}
+
+void* operator new[](
+	std::size_t size,
+	std::align_val_t alignment,
+	const std::nothrow_t&
+) noexcept {
+	return allocate_aligned_memory(
+		size,
+		static_cast< std::size_t >( alignment )
+	);
 }
 
 void operator delete( void* memory ) noexcept {
@@ -510,7 +623,48 @@ void operator delete[]( void* memory, std::size_t ) noexcept {
 	std::free( memory );
 }
 
+void operator delete( void* memory, const std::nothrow_t& ) noexcept {
+	std::free( memory );
+}
+
+void operator delete[]( void* memory, const std::nothrow_t& ) noexcept {
+	std::free( memory );
+}
+
+void operator delete( void* memory, std::align_val_t ) noexcept {
+	free_aligned_memory( memory );
+}
+
+void operator delete[]( void* memory, std::align_val_t ) noexcept {
+	free_aligned_memory( memory );
+}
+
+void operator delete( void* memory, std::size_t, std::align_val_t ) noexcept {
+	free_aligned_memory( memory );
+}
+
+void operator delete[]( void* memory, std::size_t, std::align_val_t ) noexcept {
+	free_aligned_memory( memory );
+}
+
+void operator delete(
+	void* memory,
+	std::align_val_t,
+	const std::nothrow_t&
+) noexcept {
+	free_aligned_memory( memory );
+}
+
+void operator delete[](
+	void* memory,
+	std::align_val_t,
+	const std::nothrow_t&
+) noexcept {
+	free_aligned_memory( memory );
+}
+
 int main() {
+	test_allocation_instrumentation();
 	test_result_state_changes();
 	test_fixed_packet();
 	test_bounds_and_validation();

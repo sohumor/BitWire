@@ -65,7 +65,7 @@ packet classes; composition is resolved at compile time.
 
 | promise | how this repository checks it |
 | --- | --- |
-| no allocation during encode or decode | the test executable replaces global `new` and checks the allocation counter around protocol operations |
+| no allocation during encode or decode | tests replace ordinary, array, aligned, and nothrow `new`; a source-policy test rejects direct allocators and owning containers |
 | bounds-checked decoding | truncated fixed and variable packets are tested at exact failure offsets |
 | explicit endianness | golden byte sequences cover big- and little-endian integers and IEEE-754 values |
 | compile-time fixed sizes | `static_assert` checks packet sizes and performs a complete constexpr round trip |
