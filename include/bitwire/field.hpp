@@ -30,6 +30,7 @@ namespace bitwire {
 		static constexpr std::size_t static_size = codec_type::static_size;
 		static constexpr std::size_t minimum_size = codec_type::minimum_size;
 
+		static_assert( wire_codec< codec_type >, "field requires a bitwire codec" );
 		static_assert(
 			std::is_nothrow_assignable_v< member_type&, typename codec_type::value_type >,
 			"decoded fields must be nothrow assignable"
@@ -71,6 +72,8 @@ namespace bitwire {
 		static constexpr std::size_t static_size = codec_type::static_size;
 		static constexpr std::size_t minimum_size = codec_type::minimum_size;
 		static constexpr value_type value = static_cast< value_type >( value_v );
+
+		static_assert( wire_codec< codec_type >, "constant_field requires a bitwire codec" );
 
 		template < typename object_t >
 		[[nodiscard]] static constexpr status encode(
@@ -147,4 +150,3 @@ namespace bitwire {
 		}
 	};
 }
-

@@ -28,32 +28,28 @@ namespace bitwire {
 		[[nodiscard]] static constexpr result< std::size_t > encoded_size(
 			const object_type& object
 		) noexcept {
-			if constexpr ( is_fixed_size ) {
-				return fixed_size;
-			} else {
-				result< std::size_t > total{ std::size_t{ } };
+			result< std::size_t > total{ std::size_t{ } };
 
-				( [&]() constexpr {
-					if ( !total )
-						return;
+			( [&]() constexpr {
+				if ( !total )
+					return;
 
-					auto field_size = field_ts::encoded_size( object );
+				auto field_size = field_ts::encoded_size( object );
 
-					if ( !field_size ) {
-						total = field_size.error_value();
-						return;
-					}
+				if ( !field_size ) {
+					total = field_size.error_value();
+					return;
+				}
 
-					if ( field_size.value() > dynamic_size - total.value() ) {
-						total = error{ error_code::integer_overflow, total.value() };
-						return;
-					}
+				if ( field_size.value() > dynamic_size - total.value() ) {
+					total = error{ error_code::integer_overflow, total.value() };
+					return;
+				}
 
-					total = total.value() + field_size.value();
-				}(), ... );
+				total = total.value() + field_size.value();
+			}(), ... );
 
-				return total;
-			}
+			return total;
 		}
 
 		[[nodiscard]] static constexpr result< std::size_t > encode(
@@ -171,4 +167,3 @@ namespace bitwire {
 		}
 	};
 }
-

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <bit>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -12,6 +14,13 @@
 
 namespace bitwire {
 	inline constexpr std::size_t dynamic_size = std::numeric_limits< std::size_t >::max();
+
+	template < typename codec_t >
+	concept wire_codec = requires {
+		typename codec_t::value_type;
+		{ codec_t::static_size } -> std::convertible_to< std::size_t >;
+		{ codec_t::minimum_size } -> std::convertible_to< std::size_t >;
+	};
 
 	template < typename type_t, endian order_v >
 	class integer final {
@@ -68,6 +77,152 @@ namespace bitwire {
 
 	template < endian order_v = endian::big >
 	using uint64 = integer< std::uint64_t, order_v >;
+
+	template < typename type_t, endian order_v >
+	class floating_point final {
+		static_assert( std::is_floating_point_v< type_t > );
+		static_assert( sizeof( type_t ) == 4 || sizeof( type_t ) == 8 );
+		static_assert( std::numeric_limits< type_t >::is_iec559 );
+
+	public:
+		using value_type = type_t;
+		using storage_type = std::conditional_t<
+			sizeof( value_type ) == 4,
+			std::uint32_t,
+			std::uint64_t
+		>;
+		using storage_codec = integer< storage_type, order_v >;
+
+		static constexpr endian byte_order = order_v;
+		static constexpr std::size_t static_size = sizeof( value_type );
+		static constexpr std::size_t minimum_size = static_size;
+
+		[[nodiscard]] static constexpr status encode(
+			write_cursor& output,
+			value_type value
+		) noexcept {
+			return storage_codec::encode( output, std::bit_cast< storage_type >( value ) );
+		}
+
+		[[nodiscard]] static constexpr result< value_type > decode(
+			read_cursor& input
+		) noexcept {
+			auto storage = storage_codec::decode( input );
+
+			if ( !storage )
+				return storage.error_value();
+
+			return std::bit_cast< value_type >( storage.value() );
+		}
+
+		[[nodiscard]] static constexpr result< std::size_t > encoded_size(
+			value_type
+		) noexcept {
+			return static_size;
+		}
+	};
+
+	template < endian order_v = endian::big >
+	using float32 = floating_point< float, order_v >;
+
+	template < endian order_v = endian::big >
+	using float64 = floating_point< double, order_v >;
+
+	template <
+		typename type_t,
+		std::size_t max_bytes_v = ( std::numeric_limits< type_t >::digits + 6 ) / 7
+	>
+	class var_uint final {
+		static_assert( std::is_integral_v< type_t > );
+		static_assert( std::is_unsigned_v< type_t > );
+		static_assert( max_bytes_v > 0 );
+
+	public:
+		using value_type = type_t;
+
+		static constexpr std::size_t static_size = dynamic_size;
+		static constexpr std::size_t minimum_size = 1;
+		static constexpr std::size_t max_bytes = max_bytes_v;
+
+		[[nodiscard]] static constexpr status encode(
+			write_cursor& output,
+			value_type value
+		) noexcept {
+			auto size = encoded_size( value );
+
+			if ( !size )
+				return size.error_value();
+
+			if ( output.remaining() < size.value() )
+				return error{ error_code::insufficient_output, output.position() };
+
+			do {
+				auto byte_value = static_cast< std::uint8_t >( value & 0x7f );
+				value >>= 7;
+
+				if ( value != 0 )
+					byte_value |= 0x80;
+
+				auto state = output.write_byte( static_cast< std::byte >( byte_value ) );
+
+				if ( !state )
+					return state;
+			} while ( value != 0 );
+
+			return { };
+		}
+
+		[[nodiscard]] static constexpr result< value_type > decode(
+			read_cursor& input
+		) noexcept {
+			auto start_offset = input.position();
+			value_type value{ };
+
+			for ( std::size_t index = 0; index < max_bytes; ++index ) {
+				auto encoded_byte = input.read_byte();
+
+				if ( !encoded_byte )
+					return encoded_byte.error_value();
+
+				auto byte_value = std::to_integer< std::uint8_t >( encoded_byte.value() );
+				auto payload = static_cast< value_type >( byte_value & 0x7f );
+				auto shift = index * 7;
+
+				if ( shift >= std::numeric_limits< value_type >::digits )
+					return error{ error_code::invalid_value, start_offset };
+
+				if ( payload > ( std::numeric_limits< value_type >::max() >> shift ) )
+					return error{ error_code::invalid_value, start_offset };
+
+				value |= static_cast< value_type >( payload << shift );
+
+				if ( ( byte_value & 0x80 ) == 0 ) {
+					if ( index != 0 && payload == 0 )
+						return error{ error_code::invalid_value, start_offset };
+
+					return value;
+				}
+			}
+
+			return error{ error_code::invalid_value, start_offset };
+		}
+
+		[[nodiscard]] static constexpr result< std::size_t > encoded_size(
+			value_type value
+		) noexcept {
+			std::size_t size = 1;
+
+			while ( value >= 0x80 ) {
+				value >>= 7;
+				++size;
+			}
+
+			if ( size > max_bytes )
+				return error{ error_code::size_limit_exceeded, 0 };
+
+			return size;
+		}
+	};
 
 	class boolean final {
 	public:
@@ -262,6 +417,11 @@ namespace bitwire {
 			if ( !encoded_length )
 				return encoded_length.error_value();
 
+			if constexpr ( sizeof( length_type ) > sizeof( std::size_t ) ) {
+				if ( encoded_length.value() > std::numeric_limits< std::size_t >::max() )
+					return error{ error_code::size_limit_exceeded, offset };
+			}
+
 			auto size = static_cast< std::size_t >( encoded_length.value() );
 
 			if ( size > max_size )
@@ -331,4 +491,3 @@ namespace bitwire {
 		}
 	};
 }
-
