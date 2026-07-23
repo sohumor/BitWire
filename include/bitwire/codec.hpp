@@ -5,6 +5,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <span>
 #include <string_view>
@@ -16,10 +17,21 @@ namespace bitwire {
 	inline constexpr std::size_t dynamic_size = std::numeric_limits< std::size_t >::max();
 
 	template < typename codec_t >
-	concept wire_codec = requires {
+	concept wire_codec = requires(
+		write_cursor& output,
+		read_cursor& input,
+		const typename codec_t::value_type& value
+	) {
 		typename codec_t::value_type;
 		{ codec_t::static_size } -> std::convertible_to< std::size_t >;
 		{ codec_t::minimum_size } -> std::convertible_to< std::size_t >;
+		{ codec_t::encode( output, value ) } noexcept -> std::same_as< status >;
+		{
+			codec_t::decode( input )
+		} noexcept -> std::same_as< result< typename codec_t::value_type > >;
+		{
+			codec_t::encoded_size( value )
+		} noexcept -> std::same_as< result< std::size_t > >;
 	};
 
 	template < typename type_t, endian order_v >
@@ -266,6 +278,7 @@ namespace bitwire {
 	template < typename enum_t, typename integer_codec_t >
 	class enum_value final {
 		static_assert( std::is_enum_v< enum_t > );
+		static_assert( wire_codec< integer_codec_t > );
 		static_assert( std::is_integral_v< typename integer_codec_t::value_type > );
 
 	public:
@@ -296,6 +309,56 @@ namespace bitwire {
 		[[nodiscard]] static constexpr result< std::size_t > encoded_size(
 			value_type
 		) noexcept {
+			return static_size;
+		}
+	};
+
+	template < typename enum_t, typename integer_codec_t, auto validator_v >
+	class validated_enum final {
+		static_assert( std::is_enum_v< enum_t > );
+		static_assert(
+			std::is_nothrow_invocable_r_v< bool, decltype( validator_v ), enum_t >,
+			"validated_enum requires a noexcept bool validator"
+		);
+
+	public:
+		using value_type = enum_t;
+		using base_codec = enum_value< value_type, integer_codec_t >;
+
+		static constexpr std::size_t static_size = base_codec::static_size;
+		static constexpr std::size_t minimum_size = base_codec::minimum_size;
+
+		[[nodiscard]] static constexpr status encode(
+			write_cursor& output,
+			value_type value
+		) noexcept {
+			if ( !std::invoke( validator_v, value ) )
+				return error{ error_code::invalid_value, output.position() };
+
+			return base_codec::encode( output, value );
+		}
+
+		[[nodiscard]] static constexpr result< value_type > decode(
+			read_cursor& input
+		) noexcept {
+			auto offset = input.position();
+			auto value = base_codec::decode( input );
+
+			if ( !value )
+				return value.error_value();
+
+			if ( !std::invoke( validator_v, value.value() ) )
+				return error{ error_code::invalid_value, offset };
+
+			return value;
+		}
+
+		[[nodiscard]] static constexpr result< std::size_t > encoded_size(
+			value_type value
+		) noexcept {
+			if ( !std::invoke( validator_v, value ) )
+				return error{ error_code::invalid_value, 0 };
+
 			return static_size;
 		}
 	};
@@ -373,6 +436,7 @@ namespace bitwire {
 		std::size_t max_size_v = dynamic_size
 	>
 	class length_prefixed_bytes final {
+		static_assert( wire_codec< length_codec_t > );
 		static_assert( std::is_integral_v< typename length_codec_t::value_type > );
 		static_assert( std::is_unsigned_v< typename length_codec_t::value_type > );
 		static_assert( length_codec_t::static_size != dynamic_size );

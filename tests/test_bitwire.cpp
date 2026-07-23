@@ -34,6 +34,17 @@ namespace {
 		operator int() const noexcept( false );
 	};
 
+	struct incomplete_codec {
+		using value_type = std::uint8_t;
+
+		static constexpr std::size_t static_size = 1;
+		static constexpr std::size_t minimum_size = 1;
+	};
+
+	constexpr bool is_known_message_kind( message_kind value ) noexcept {
+		return value == message_kind::ping || value == message_kind::data;
+	}
+
 	struct fixed_message {
 		std::uint32_t sequence{ };
 		std::int16_t temperature{ };
@@ -56,7 +67,11 @@ namespace {
 		bitwire::field< &fixed_message::active, bitwire::boolean >,
 		bitwire::field<
 			&fixed_message::kind,
-			bitwire::enum_value< message_kind, bitwire::uint8<> >
+			bitwire::validated_enum<
+				message_kind,
+				bitwire::uint8<>,
+				is_known_message_kind
+			>
 		>,
 		bitwire::field< &fixed_message::node, bitwire::fixed_bytes< 3 > >,
 		bitwire::reserved_field< 2 >
@@ -172,6 +187,17 @@ namespace {
 	static_assert(
 		!supports_value_or< bitwire::result< int >, throwing_fallback >
 	);
+	static_assert( bitwire::wire_codec< bitwire::uint32<> > );
+	static_assert( !bitwire::wire_codec< incomplete_codec > );
+	static_assert(
+		bitwire::detail::constant_is_representable< std::uint8_t, 255 >()
+	);
+	static_assert(
+		!bitwire::detail::constant_is_representable< std::uint8_t, 300 >()
+	);
+	static_assert(
+		!bitwire::detail::constant_is_representable< bool, 2 >()
+	);
 
 	void test_result_state_changes() {
 		bitwire::result< int > value{ 42 };
@@ -231,6 +257,7 @@ namespace {
 
 	void test_bounds_and_validation() {
 		fixed_message source{ };
+		source.kind = message_kind::ping;
 		std::array< std::byte, fixed_packet::fixed_size - 1 > short_output{ };
 		short_output.fill( std::byte{ 0x5a } );
 		auto encoded = fixed_packet::encode( source, short_output );
@@ -270,6 +297,25 @@ namespace {
 		check( !bad_bool );
 		check( bad_bool.error_value().code() == bitwire::error_code::invalid_value );
 		check( bad_bool.error_value().offset() == 8 );
+
+		auto invalid_enum = valid;
+		invalid_enum[ 9 ] = std::byte{ 0xff };
+		auto bad_enum = fixed_packet::decode( invalid_enum, decoded );
+		check( !bad_enum );
+		check( bad_enum.error_value().code() == bitwire::error_code::invalid_value );
+		check( bad_enum.error_value().offset() == 9 );
+
+		constexpr std::array unknown_enum{ std::byte{ 0xff } };
+		bitwire::read_cursor enum_cursor{ unknown_enum };
+		auto permissive_enum = bitwire::enum_value<
+			message_kind,
+			bitwire::uint8<>
+		>::decode( enum_cursor );
+		check( permissive_enum.has_value() );
+		check(
+			static_cast< std::uint8_t >( permissive_enum.value() )
+			== 0xff
+		);
 
 		std::array< std::byte, fixed_packet::fixed_size + 1 > trailing{ };
 
