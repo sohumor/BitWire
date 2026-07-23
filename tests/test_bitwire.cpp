@@ -182,6 +182,7 @@ namespace {
 	static_assert( envelope_packet::minimum_size == 6 );
 	static_assert( compact_metrics_packet::minimum_size == 5 );
 	static_assert( entity_position_packet::fixed_size == 5 );
+	static_assert( fixed_packet::supports_atomic_decode );
 	static_assert( compile_time_round_trip() );
 	static_assert( supports_value_or< bitwire::result< int >, short > );
 	static_assert(
@@ -297,6 +298,35 @@ namespace {
 		check( !bad_bool );
 		check( bad_bool.error_value().code() == bitwire::error_code::invalid_value );
 		check( bad_bool.error_value().offset() == 8 );
+
+		fixed_message unchanged{
+			0xdeadbeef,
+			123,
+			false,
+			message_kind::data,
+			{ std::byte{ 1 }, std::byte{ 2 }, std::byte{ 3 } }
+		};
+		auto before_atomic = unchanged;
+		auto atomic_failure = fixed_packet::decode_atomic( invalid_bool, unchanged );
+		check( !atomic_failure );
+		check( unchanged.sequence == before_atomic.sequence );
+		check( unchanged.temperature == before_atomic.temperature );
+		check( unchanged.active == before_atomic.active );
+		check( unchanged.kind == before_atomic.kind );
+		check( unchanged.node == before_atomic.node );
+
+		auto atomic_success = fixed_packet::decode_exact( valid, unchanged );
+		check( atomic_success.has_value() );
+		auto atomic_buffer = valid;
+		atomic_buffer[ 2 ] = std::byte{ 0x78 };
+		auto allocation_before_atomic = allocation_count;
+		auto atomic_update = fixed_packet::decode_exact_atomic(
+			atomic_buffer,
+			unchanged
+		);
+		check( atomic_update.has_value() );
+		check( unchanged.sequence == 0x00000078 );
+		check( allocation_count == allocation_before_atomic );
 
 		auto invalid_enum = valid;
 		invalid_enum[ 9 ] = std::byte{ 0xff };

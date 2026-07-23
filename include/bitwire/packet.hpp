@@ -24,6 +24,10 @@ namespace bitwire {
 		static constexpr std::size_t minimum_size = (
 			field_ts::minimum_size + ... + std::size_t{ }
 		);
+		static constexpr bool supports_atomic_decode = (
+			std::is_trivially_copy_constructible_v< object_type >
+			&& std::is_trivially_move_assignable_v< object_type >
+		);
 
 		[[nodiscard]] static constexpr result< std::size_t > encoded_size(
 			const object_type& object
@@ -116,6 +120,36 @@ namespace bitwire {
 			return cursor.position();
 		}
 
+		[[nodiscard]] static constexpr result< std::size_t > decode_atomic(
+			std::span< const std::byte > input,
+			object_type& object
+		) noexcept
+			requires supports_atomic_decode {
+			object_type candidate{ object };
+			auto decoded = decode( input, candidate );
+
+			if ( !decoded )
+				return decoded.error_value();
+
+			object = std::move( candidate );
+			return decoded;
+		}
+
+		[[nodiscard]] static constexpr result< std::size_t > decode_exact_atomic(
+			std::span< const std::byte > input,
+			object_type& object
+		) noexcept
+			requires supports_atomic_decode {
+			object_type candidate{ object };
+			auto decoded = decode_exact( input, candidate );
+
+			if ( !decoded )
+				return decoded.error_value();
+
+			object = std::move( candidate );
+			return decoded;
+		}
+
 		[[nodiscard]] static constexpr status decode_from(
 			read_cursor& input,
 			object_type& object
@@ -138,6 +172,7 @@ namespace bitwire {
 
 		static constexpr std::size_t static_size = packet_t::fixed_size;
 		static constexpr std::size_t minimum_size = packet_t::minimum_size;
+		static constexpr bool preflight_safe = true;
 
 		static_assert( std::is_nothrow_default_constructible_v< value_type > );
 

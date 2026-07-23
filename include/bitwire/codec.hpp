@@ -25,6 +25,8 @@ namespace bitwire {
 		typename codec_t::value_type;
 		{ codec_t::static_size } -> std::convertible_to< std::size_t >;
 		{ codec_t::minimum_size } -> std::convertible_to< std::size_t >;
+		{ codec_t::preflight_safe } -> std::convertible_to< bool >;
+		requires codec_t::preflight_safe;
 		{ codec_t::encode( output, value ) } noexcept -> std::same_as< status >;
 		{
 			codec_t::decode( input )
@@ -45,6 +47,7 @@ namespace bitwire {
 		static constexpr endian byte_order = order_v;
 		static constexpr std::size_t static_size = sizeof( value_type );
 		static constexpr std::size_t minimum_size = static_size;
+		static constexpr bool preflight_safe = true;
 
 		[[nodiscard]] static constexpr status encode(
 			write_cursor& output,
@@ -108,6 +111,7 @@ namespace bitwire {
 		static constexpr endian byte_order = order_v;
 		static constexpr std::size_t static_size = sizeof( value_type );
 		static constexpr std::size_t minimum_size = static_size;
+		static constexpr bool preflight_safe = true;
 
 		[[nodiscard]] static constexpr status encode(
 			write_cursor& output,
@@ -155,6 +159,7 @@ namespace bitwire {
 		static constexpr std::size_t static_size = dynamic_size;
 		static constexpr std::size_t minimum_size = 1;
 		static constexpr std::size_t max_bytes = max_bytes_v;
+		static constexpr bool preflight_safe = true;
 
 		[[nodiscard]] static constexpr status encode(
 			write_cursor& output,
@@ -242,6 +247,7 @@ namespace bitwire {
 
 		static constexpr std::size_t static_size = 1;
 		static constexpr std::size_t minimum_size = static_size;
+		static constexpr bool preflight_safe = true;
 
 		[[nodiscard]] static constexpr status encode(
 			write_cursor& output,
@@ -287,6 +293,7 @@ namespace bitwire {
 
 		static constexpr std::size_t static_size = integer_codec_t::static_size;
 		static constexpr std::size_t minimum_size = integer_codec_t::minimum_size;
+		static constexpr bool preflight_safe = true;
 
 		[[nodiscard]] static constexpr status encode(
 			write_cursor& output,
@@ -327,6 +334,7 @@ namespace bitwire {
 
 		static constexpr std::size_t static_size = base_codec::static_size;
 		static constexpr std::size_t minimum_size = base_codec::minimum_size;
+		static constexpr bool preflight_safe = true;
 
 		[[nodiscard]] static constexpr status encode(
 			write_cursor& output,
@@ -370,6 +378,7 @@ namespace bitwire {
 
 		static constexpr std::size_t static_size = size_v;
 		static constexpr std::size_t minimum_size = static_size;
+		static constexpr bool preflight_safe = true;
 
 		[[nodiscard]] static constexpr status encode(
 			write_cursor& output,
@@ -404,6 +413,7 @@ namespace bitwire {
 
 		static constexpr std::size_t static_size = size_v;
 		static constexpr std::size_t minimum_size = static_size;
+		static constexpr bool preflight_safe = true;
 
 		[[nodiscard]] static constexpr status encode(
 			write_cursor& output,
@@ -448,6 +458,7 @@ namespace bitwire {
 		static constexpr std::size_t static_size = dynamic_size;
 		static constexpr std::size_t minimum_size = length_codec_t::static_size;
 		static constexpr std::size_t max_size = max_size_v;
+		static constexpr bool preflight_safe = true;
 
 		[[nodiscard]] static constexpr status encode(
 			write_cursor& output,
@@ -524,6 +535,7 @@ namespace bitwire {
 		static constexpr std::size_t static_size = dynamic_size;
 		static constexpr std::size_t minimum_size = bytes_codec::minimum_size;
 		static constexpr std::size_t max_size = max_size_v;
+		static constexpr bool preflight_safe = true;
 
 		[[nodiscard]] static constexpr status encode(
 			write_cursor& output,

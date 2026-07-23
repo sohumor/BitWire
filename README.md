@@ -69,7 +69,7 @@ packet classes; composition is resolved at compile time.
 | bounds-checked decoding | truncated fixed and variable packets are tested at exact failure offsets |
 | explicit endianness | golden byte sequences cover big- and little-endian integers and IEEE-754 values |
 | compile-time fixed sizes | `static_assert` checks packet sizes and performs a complete constexpr round trip |
-| no exception-based errors | public operations are `noexcept` and return `bitwire::result` or `bitwire::status` |
+| no exception-based errors | protocol operations are `noexcept`; `result<T>` requires nothrow value transitions |
 | no external dependencies | the library target contains headers only and links no libraries |
 | no hidden ownership | decoded variable data uses `std::span<const std::byte>` or `std::string_view` |
 
@@ -83,7 +83,8 @@ The built-in codecs are:
 - fixed-width signed and unsigned integers from 8 to 64 bits;
 - 32-bit and 64-bit IEEE-754 floating-point values;
 - strict booleans encoded as `0` or `1`;
-- enum values backed by an integer codec;
+- permissive enum values backed by an integer codec;
+- predicate-validated enum values for closed protocol enums;
 - unsigned base-128 varints with canonical-form validation;
 - copied fixed-size byte arrays;
 - borrowed fixed-size byte views;
@@ -128,9 +129,62 @@ Decoding updates fields as it progresses; if a later field fails, earlier
 fields may already have changed. Avoiding an implicit scratch object is part of
 the no-ownership contract.
 
+For trivially copy-constructible and trivially move-assignable message objects,
+`decode_atomic` and `decode_exact_atomic` decode into a stack temporary and
+commit it only after every field succeeds:
+
+```cpp
+static_assert( my_packet::supports_atomic_decode );
+auto decoded = my_packet::decode_exact_atomic( input, object );
+```
+
+These overloads remain heap-free. They are intentionally unavailable for
+objects whose copy or assignment could run user-defined ownership logic.
+
 `read_cursor` and `write_cursor` are public for custom codecs. Each cursor
 stores only a borrowed span and a position. Their byte, integral, view, copy,
 fill, and skip operations check the remaining buffer before access.
+
+## custom codec contract
+
+`wire_codec` validates the complete callable interface, not only a few type
+members. A custom codec has this shape:
+
+```cpp
+class custom_codec final {
+public:
+	using value_type = custom_value;
+
+	static constexpr std::size_t static_size = bitwire::dynamic_size;
+	static constexpr std::size_t minimum_size = 1;
+	static constexpr bool preflight_safe = true;
+
+	static bitwire::status encode(
+		bitwire::write_cursor& output,
+		const value_type& value
+	) noexcept;
+
+	static bitwire::result< value_type > decode(
+		bitwire::read_cursor& input
+	) noexcept;
+
+	static bitwire::result< std::size_t > encoded_size(
+		const value_type& value
+	) noexcept;
+};
+
+static_assert( bitwire::wire_codec< custom_codec > );
+```
+
+Setting `preflight_safe` to `true` asserts the behavioral part of the contract:
+after `encoded_size( value )` succeeds and the cursor has that much remaining
+space, `encode` must succeed and write exactly the reported number of bytes.
+The compiler can verify the signatures but cannot prove that behavior.
+
+All built-in codecs obey the contract, so built-in packet encoding does not
+partially write after a successful preflight. A custom codec that falsely
+claims `preflight_safe` can still partially modify the caller's buffer;
+`write_cursor` deliberately does not own backup storage for rollback.
 
 ## lifetime rules
 
