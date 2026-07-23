@@ -10,10 +10,12 @@ file(
 
 set(
 	forbidden_patterns
-	"(malloc|calloc|realloc|aligned_alloc|_aligned_malloc|_malloca|HeapAlloc|VirtualAlloc)[ \t\r\n]*\\("
+	"(malloc|calloc|realloc|aligned_alloc|posix_memalign|memalign|valloc|pvalloc|_aligned_malloc|_malloca|HeapAlloc|LocalAlloc|GlobalAlloc|CoTaskMemAlloc|VirtualAlloc|VirtualAlloc2|NtAllocateVirtualMemory|mmap|mremap|brk|sbrk)[ \t\r\n]*\\("
 	"(^|[^A-Za-z0-9_])new[ \t\r\n]+[A-Za-z_:]"
-	"#[ \t]*include[ \t]*<[ \t]*(vector|string|deque|list|map|unordered_map|memory_resource)[ \t]*>"
-	"std::(vector|string|deque|list|map|unordered_map|pmr::)[ \t\r\n]*[<{]"
+	"operator[ \t\r\n]+new"
+	"#[ \t]*include[ \t]*<[ \t]*(vector|string|deque|list|map|set|unordered_map|unordered_set|memory_resource|any)[ \t]*>"
+	"std::(vector|basic_string|string|deque|list|map|multimap|set|multiset|unordered_map|unordered_set|pmr::|any|function)[ \t\r\n]*[<{]"
+	"std::(make_unique|make_shared|allocate_shared|allocator)[ \t\r\n]*[<(]"
 )
 
 foreach ( header IN LISTS bitwire_headers )
@@ -32,4 +34,3 @@ foreach ( header IN LISTS bitwire_headers )
 endforeach()
 
 message( STATUS "bitwire headers contain no forbidden allocation APIs or owning containers" )
-

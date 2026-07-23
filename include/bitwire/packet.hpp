@@ -25,7 +25,7 @@ namespace bitwire {
 			field_ts::minimum_size + ... + std::size_t{ }
 		);
 		static constexpr bool supports_atomic_decode = (
-			std::is_trivially_copy_constructible_v< object_type >
+			std::is_trivially_copyable_v< object_type >
 			&& std::is_trivially_move_assignable_v< object_type >
 		);
 

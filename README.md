@@ -129,7 +129,7 @@ Decoding updates fields as it progresses; if a later field fails, earlier
 fields may already have changed. Avoiding an implicit scratch object is part of
 the no-ownership contract.
 
-For trivially copy-constructible and trivially move-assignable message objects,
+For trivially copyable and trivially move-assignable message objects,
 `decode_atomic` and `decode_exact_atomic` decode into a stack temporary and
 commit it only after every field succeeds:
 
