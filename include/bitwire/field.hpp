@@ -16,6 +16,40 @@ namespace bitwire {
 			using object_type = object_t;
 			using member_type = member_t;
 		};
+
+		template < typename target_t, auto value_v >
+		consteval bool constant_is_representable() {
+			using target_type = std::remove_cv_t< target_t >;
+			using source_type = std::remove_cv_t< decltype( value_v ) >;
+
+			if constexpr ( std::is_enum_v< target_type > ) {
+				using underlying_type = std::underlying_type_t< target_type >;
+				return constant_is_representable< underlying_type, value_v >();
+			} else if constexpr ( std::is_enum_v< source_type > ) {
+				constexpr auto underlying_value = static_cast<
+					std::underlying_type_t< source_type >
+				>( value_v );
+				return constant_is_representable< target_type, underlying_value >();
+			} else if constexpr (
+				std::is_integral_v< target_type >
+				&& std::is_integral_v< source_type >
+			) {
+				if constexpr ( std::is_same_v< target_type, bool > )
+					return value_v == 0 || value_v == 1;
+				else if constexpr ( std::is_same_v< source_type, bool > )
+					return true;
+				else
+					return std::in_range< target_type >( value_v );
+			} else if constexpr (
+				std::is_floating_point_v< target_type >
+				&& std::is_arithmetic_v< source_type >
+			) {
+				constexpr auto converted = static_cast< target_type >( value_v );
+				return static_cast< source_type >( converted ) == value_v;
+			} else {
+				return std::is_same_v< target_type, source_type >;
+			}
+		}
 	}
 
 	template < auto member_v, typename codec_t >
@@ -74,6 +108,10 @@ namespace bitwire {
 		static constexpr value_type value = static_cast< value_type >( value_v );
 
 		static_assert( wire_codec< codec_type >, "constant_field requires a bitwire codec" );
+		static_assert(
+			detail::constant_is_representable< value_type, value_v >(),
+			"constant_field value is not exactly representable by its codec"
+		);
 
 		template < typename object_t >
 		[[nodiscard]] static constexpr status encode(

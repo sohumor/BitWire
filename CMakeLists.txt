@@ -42,6 +42,13 @@ if ( BITWIRE_BUILD_TESTS )
 	endif()
 
 	add_test( NAME bitwire_tests COMMAND bitwire_tests )
+	add_test(
+		NAME bitwire_no_allocation_apis
+		COMMAND
+			${CMAKE_COMMAND}
+			-DBITWIRE_INCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/include
+			-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-no-allocations.cmake
+	)
 endif()
 
 if ( BITWIRE_BUILD_EXAMPLES )
@@ -79,4 +86,3 @@ install(
 		${CMAKE_CURRENT_BINARY_DIR}/bitwire-config-version.cmake
 	DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bitwire
 )
-

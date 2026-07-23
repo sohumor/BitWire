@@ -2,25 +2,91 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <new>
 #include <span>
 #include <string_view>
 
 #include <bitwire/bitwire.hpp>
 
+#if defined( _MSC_VER )
+#include <malloc.h>
+#endif
+
 namespace {
 	std::size_t allocation_count{ };
 	int failure_count{ };
+
+	template < typename result_t, typename fallback_t >
+	concept supports_value_or = requires(
+		const result_t& value,
+		fallback_t&& fallback
+	) {
+		value.value_or( static_cast< fallback_t&& >( fallback ) );
+	};
 
 	void check( bool condition ) noexcept {
 		if ( !condition )
 			++failure_count;
 	}
 
+	void* allocate_memory( std::size_t size ) noexcept {
+		++allocation_count;
+		return std::malloc( size == 0 ? 1 : size );
+	}
+
+	void* allocate_aligned_memory(
+		std::size_t size,
+		std::size_t alignment
+	) noexcept {
+		++allocation_count;
+
+#if defined( _MSC_VER )
+		return _aligned_malloc( size == 0 ? alignment : size, alignment );
+#else
+		auto adjusted_size = size == 0 ? alignment : size;
+		auto remainder = adjusted_size % alignment;
+
+		if ( remainder != 0 ) {
+			auto padding = alignment - remainder;
+
+			if ( adjusted_size > std::numeric_limits< std::size_t >::max() - padding )
+				return nullptr;
+
+			adjusted_size += padding;
+		}
+
+		return std::aligned_alloc( alignment, adjusted_size );
+#endif
+	}
+
+	void free_aligned_memory( void* memory ) noexcept {
+#if defined( _MSC_VER )
+		_aligned_free( memory );
+#else
+		std::free( memory );
+#endif
+	}
+
 	enum class message_kind : std::uint8_t {
 		ping = 1,
 		data = 2
 	};
+
+	struct throwing_fallback {
+		operator int() const noexcept( false );
+	};
+
+	struct incomplete_codec {
+		using value_type = std::uint8_t;
+
+		static constexpr std::size_t static_size = 1;
+		static constexpr std::size_t minimum_size = 1;
+	};
+
+	constexpr bool is_known_message_kind( message_kind value ) noexcept {
+		return value == message_kind::ping || value == message_kind::data;
+	}
 
 	struct fixed_message {
 		std::uint32_t sequence{ };
@@ -44,7 +110,11 @@ namespace {
 		bitwire::field< &fixed_message::active, bitwire::boolean >,
 		bitwire::field<
 			&fixed_message::kind,
-			bitwire::enum_value< message_kind, bitwire::uint8<> >
+			bitwire::validated_enum<
+				message_kind,
+				bitwire::uint8<>,
+				is_known_message_kind
+			>
 		>,
 		bitwire::field< &fixed_message::node, bitwire::fixed_bytes< 3 > >,
 		bitwire::reserved_field< 2 >
@@ -155,7 +225,59 @@ namespace {
 	static_assert( envelope_packet::minimum_size == 6 );
 	static_assert( compact_metrics_packet::minimum_size == 5 );
 	static_assert( entity_position_packet::fixed_size == 5 );
+	static_assert( fixed_packet::supports_atomic_decode );
 	static_assert( compile_time_round_trip() );
+	static_assert( supports_value_or< bitwire::result< int >, short > );
+	static_assert(
+		!supports_value_or< bitwire::result< int >, throwing_fallback >
+	);
+	static_assert( bitwire::wire_codec< bitwire::uint32<> > );
+	static_assert( !bitwire::wire_codec< incomplete_codec > );
+	static_assert(
+		bitwire::detail::constant_is_representable< std::uint8_t, 255 >()
+	);
+	static_assert(
+		!bitwire::detail::constant_is_representable< std::uint8_t, 300 >()
+	);
+	static_assert(
+		!bitwire::detail::constant_is_representable< bool, 2 >()
+	);
+
+	void test_result_state_changes() {
+		bitwire::result< int > value{ 42 };
+		bitwire::result< int > failure{
+			bitwire::error{ bitwire::error_code::invalid_value, 7 }
+		};
+
+		failure = value;
+		check( failure && failure.value() == 42 );
+
+		value = bitwire::result< int >{
+			bitwire::error{ bitwire::error_code::trailing_data, 9 }
+		};
+		check( !value );
+		check( value.error_value().code() == bitwire::error_code::trailing_data );
+		check( value.error_value().offset() == 9 );
+		check( value.value_or( 11 ) == 11 );
+	}
+
+	void test_allocation_instrumentation() {
+		auto before = allocation_count;
+		auto ordinary = ::operator new( 8, std::nothrow );
+		check( ordinary != nullptr );
+		check( allocation_count == before + 1 );
+		::operator delete( ordinary );
+
+		before = allocation_count;
+		auto aligned = ::operator new(
+			32,
+			std::align_val_t{ 32 },
+			std::nothrow
+		);
+		check( aligned != nullptr );
+		check( allocation_count == before + 1 );
+		::operator delete( aligned, std::align_val_t{ 32 } );
+	}
 
 	void test_fixed_packet() {
 		fixed_message source{
@@ -197,6 +319,7 @@ namespace {
 
 	void test_bounds_and_validation() {
 		fixed_message source{ };
+		source.kind = message_kind::ping;
 		std::array< std::byte, fixed_packet::fixed_size - 1 > short_output{ };
 		short_output.fill( std::byte{ 0x5a } );
 		auto encoded = fixed_packet::encode( source, short_output );
@@ -236,6 +359,54 @@ namespace {
 		check( !bad_bool );
 		check( bad_bool.error_value().code() == bitwire::error_code::invalid_value );
 		check( bad_bool.error_value().offset() == 8 );
+
+		fixed_message unchanged{
+			0xdeadbeef,
+			123,
+			false,
+			message_kind::data,
+			{ std::byte{ 1 }, std::byte{ 2 }, std::byte{ 3 } }
+		};
+		auto before_atomic = unchanged;
+		auto atomic_failure = fixed_packet::decode_atomic( invalid_bool, unchanged );
+		check( !atomic_failure );
+		check( unchanged.sequence == before_atomic.sequence );
+		check( unchanged.temperature == before_atomic.temperature );
+		check( unchanged.active == before_atomic.active );
+		check( unchanged.kind == before_atomic.kind );
+		check( unchanged.node == before_atomic.node );
+
+		auto atomic_success = fixed_packet::decode_exact( valid, unchanged );
+		check( atomic_success.has_value() );
+		auto atomic_buffer = valid;
+		atomic_buffer[ 2 ] = std::byte{ 0x78 };
+		auto allocation_before_atomic = allocation_count;
+		auto atomic_update = fixed_packet::decode_exact_atomic(
+			atomic_buffer,
+			unchanged
+		);
+		check( atomic_update.has_value() );
+		check( unchanged.sequence == 0x00000078 );
+		check( allocation_count == allocation_before_atomic );
+
+		auto invalid_enum = valid;
+		invalid_enum[ 9 ] = std::byte{ 0xff };
+		auto bad_enum = fixed_packet::decode( invalid_enum, decoded );
+		check( !bad_enum );
+		check( bad_enum.error_value().code() == bitwire::error_code::invalid_value );
+		check( bad_enum.error_value().offset() == 9 );
+
+		constexpr std::array unknown_enum{ std::byte{ 0xff } };
+		bitwire::read_cursor enum_cursor{ unknown_enum };
+		auto permissive_enum = bitwire::enum_value<
+			message_kind,
+			bitwire::uint8<>
+		>::decode( enum_cursor );
+		check( permissive_enum.has_value() );
+		check(
+			static_cast< std::uint8_t >( permissive_enum.value() )
+			== 0xff
+		);
 
 		std::array< std::byte, fixed_packet::fixed_size + 1 > trailing{ };
 
@@ -365,23 +536,75 @@ namespace {
 }
 
 void* operator new( std::size_t size ) {
-	++allocation_count;
-	auto memory = std::malloc( size );
+	auto memory = allocate_memory( size );
 
 	if ( !memory )
-		std::abort();
+		throw std::bad_alloc{ };
 
 	return memory;
 }
 
 void* operator new[]( std::size_t size ) {
-	++allocation_count;
-	auto memory = std::malloc( size );
+	auto memory = allocate_memory( size );
 
 	if ( !memory )
-		std::abort();
+		throw std::bad_alloc{ };
 
 	return memory;
+}
+
+void* operator new( std::size_t size, const std::nothrow_t& ) noexcept {
+	return allocate_memory( size );
+}
+
+void* operator new[]( std::size_t size, const std::nothrow_t& ) noexcept {
+	return allocate_memory( size );
+}
+
+void* operator new( std::size_t size, std::align_val_t alignment ) {
+	auto memory = allocate_aligned_memory(
+		size,
+		static_cast< std::size_t >( alignment )
+	);
+
+	if ( !memory )
+		throw std::bad_alloc{ };
+
+	return memory;
+}
+
+void* operator new[]( std::size_t size, std::align_val_t alignment ) {
+	auto memory = allocate_aligned_memory(
+		size,
+		static_cast< std::size_t >( alignment )
+	);
+
+	if ( !memory )
+		throw std::bad_alloc{ };
+
+	return memory;
+}
+
+void* operator new(
+	std::size_t size,
+	std::align_val_t alignment,
+	const std::nothrow_t&
+) noexcept {
+	return allocate_aligned_memory(
+		size,
+		static_cast< std::size_t >( alignment )
+	);
+}
+
+void* operator new[](
+	std::size_t size,
+	std::align_val_t alignment,
+	const std::nothrow_t&
+) noexcept {
+	return allocate_aligned_memory(
+		size,
+		static_cast< std::size_t >( alignment )
+	);
 }
 
 void operator delete( void* memory ) noexcept {
@@ -400,7 +623,49 @@ void operator delete[]( void* memory, std::size_t ) noexcept {
 	std::free( memory );
 }
 
+void operator delete( void* memory, const std::nothrow_t& ) noexcept {
+	std::free( memory );
+}
+
+void operator delete[]( void* memory, const std::nothrow_t& ) noexcept {
+	std::free( memory );
+}
+
+void operator delete( void* memory, std::align_val_t ) noexcept {
+	free_aligned_memory( memory );
+}
+
+void operator delete[]( void* memory, std::align_val_t ) noexcept {
+	free_aligned_memory( memory );
+}
+
+void operator delete( void* memory, std::size_t, std::align_val_t ) noexcept {
+	free_aligned_memory( memory );
+}
+
+void operator delete[]( void* memory, std::size_t, std::align_val_t ) noexcept {
+	free_aligned_memory( memory );
+}
+
+void operator delete(
+	void* memory,
+	std::align_val_t,
+	const std::nothrow_t&
+) noexcept {
+	free_aligned_memory( memory );
+}
+
+void operator delete[](
+	void* memory,
+	std::align_val_t,
+	const std::nothrow_t&
+) noexcept {
+	free_aligned_memory( memory );
+}
+
 int main() {
+	test_allocation_instrumentation();
+	test_result_state_changes();
 	test_fixed_packet();
 	test_bounds_and_validation();
 	test_variable_packet();
